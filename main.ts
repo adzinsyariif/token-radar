@@ -43,6 +43,25 @@ function boardBrief(board: { name: string; implied_value_usd: number }[]): strin
     : `launchscope: leader ${leader.name} at $${leader.implied_value_usd.toLocaleString('en-US')}; the board prices ${board.length} launches at $${total.toLocaleString('en-US')} in all`;
 }
 
+/**
+ * One line on the dossier's budgets for the run log: its whole size against the gate's 1.5 MiB
+ * and its judge-read text against the text cap, so a hand-in that would be cut or refused is
+ * visible in the log before it is submitted, not after.
+ */
+function dossierBrief(dossier: Uint8Array): string {
+  const total = dossier.byteLength;
+  let text = 0;
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(dossier).toString('utf8'));
+    if (typeof parsed === 'object' && parsed !== null && typeof (parsed as { text?: unknown }).text === 'string') {
+      text = Buffer.byteLength((parsed as { text: string }).text, 'utf8');
+    }
+  } catch {
+    text = 0;
+  }
+  return `launchscope: dossier ${total.toLocaleString('en-US')} bytes of 1,572,864; its text ${text.toLocaleString('en-US')} of ${TEXT_MAX_BYTES.toLocaleString('en-US')}`;
+}
+
 const inputArg = arg('input', '/input');
 const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
 if (!existsSync(inputFile)) {
@@ -92,10 +111,12 @@ for (const name of shots) {
 }
 
 // The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
-writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
+const dossier = buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } });
+writeFileSync(join(out, 'dossier.json'), dossier);
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n` +
-    `${boardBrief(board)}\n`,
+    `${boardBrief(board)}\n` +
+    `${dossierBrief(dossier)}\n`,
 );

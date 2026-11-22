@@ -43,8 +43,10 @@
   }
   function chainsShort(chains) {
     if (!chains || chains.length === 0) return '—';
-    if (chains.length <= 2) return esc(chains.join(', '));
-    return esc(chains.slice(0, 2).join(', ')) + ' +' + (chains.length - 2);
+    if (chains.length === 1) return esc(chains[0]);
+    // The board cell names the home chain and counts the rest; the brief beside the board
+    // and the detail page list every chain in full.
+    return esc(chains[0]) + ' +' + (chains.length - 1);
   }
   function badge(row) {
     return row.watchlist
@@ -75,8 +77,22 @@
       '</div>'
     );
   }
+  // A farm step is one board string: the action, then "Cost: …" and "Time: …". The plan reads
+  // concretely when the cost and the time stand out of the prose, so split the tail off and
+  // show it as labelled chips under the action; the board's own words stay untouched.
+  function stepParts(s) {
+    var m = /^(.*) Cost: (.+)\. Time: (.+)\.$/.exec(s);
+    if (!m) return { action: s, cost: null, time: null };
+    return { action: m[1], cost: m[2], time: m[3] };
+  }
   function stepsList(row) {
-    return '<ol class="steps">' + row.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
+    return '<ol class="steps">' + row.farm_steps.map(function (s) {
+      var p = stepParts(s);
+      if (!p.cost) return '<li>' + esc(p.action) + '</li>';
+      return '<li><span class="sact">' + esc(p.action) + '</span>' +
+        '<span class="stepmeta"><span class="chip">Cost <b>' + esc(p.cost) + '</b></span>' +
+        '<span class="chip">Time <b>' + esc(p.time) + '</b></span></span></li>';
+    }).join('') + '</ol>';
   }
 
   // ---------- header + footer ----------
@@ -90,6 +106,28 @@
   function bySlug(slug) {
     for (var i = 0; i < R.rows.length; i++) if (R.rows[i].slug === slug) return R.rows[i];
     return null;
+  }
+
+  // The detail view's peer context: where this protocol stands among the board rows priced
+  // like it — its own category when the category fields at least three, else its rank
+  // neighbours. A price means little alone; against its peers it is the model's argument.
+  function neighboursCard(row) {
+    var cat = row.category || 'Uncategorised';
+    var same = R.rows.filter(function (r) { return (r.category || 'Uncategorised') === cat; });
+    var pool = same.length >= 3 ? same : R.rows;
+    var at = pool.indexOf(row);
+    if (at < 0) return '';
+    var from = Math.max(0, Math.min(at - 2, pool.length - 5));
+    var win = pool.slice(from, from + 5);
+    var body = win.map(function (r) {
+      var ratio = r.tvl_usd > 0 ? (r.implied_value_usd / r.tvl_usd).toFixed(2) + '×' : '—';
+      var name = r.slug === row.slug ? '<b>' + esc(r.name) + '</b>' : '<a href="?view=detail&slug=' + encodeURIComponent(r.slug) + '">' + esc(r.name) + '</a>';
+      return '<tr' + (r.slug === row.slug ? ' class="me"' : '') + '><td class="num">' + r.rank + '</td><td>' + name + '</td>' +
+        '<td class="r num">' + fmtUsd(r.tvl_usd) + '</td><td class="r num">' + fmtUsd(r.implied_value_usd) + '</td><td class="r num">' + ratio + '</td></tr>';
+    }).join('');
+    var title = same.length >= 3 ? 'Priced against its category — ' + esc(cat) : 'Priced against its rank neighbours';
+    return '<section class="card neighbours"><h2>' + title + '</h2><table class="mini"><thead><tr><th>#</th><th>Protocol</th><th class="r">TVL</th><th class="r">Implied value</th><th class="r">Impl / TVL</th></tr></thead><tbody>' + body + '</tbody></table>' +
+      '<p class="nb-note">Every row here is pre-token and priced by the same model: its own TVL, its category\'s peer multiple and its own momentum, maturity and breadth. The spread between neighbours is the model disagreeing with size alone.</p></section>';
   }
 
   // ---------- detail page ----------
@@ -114,7 +152,8 @@
         : '<p class="formula">No launched peers in this category: priced at the global median multiple ' + fmtMult(R.global_multiple) + '.</p>') +
       '</div></section>' +
       '<section class="card"><h2>Farm plan — positioning for a potential launch</h2><div class="body">' + stepsList(row) + '</div></section>' +
-      '</div>';
+      '</div>' +
+      neighboursCard(row);
     app.setAttribute('aria-busy', 'false');
   }
 
@@ -186,7 +225,7 @@
       return (
         '<tr data-slug="' + esc(r.slug) + '" class="' + (sel && r.slug === sel.slug ? 'sel' : '') + (r.rank <= 3 ? ' top3' : '') + '">' +
         '<td class="rank">' + r.rank + '</td>' +
-        '<td><span class="pname">' + esc(r.name) + '</span>' + badge(r) + '<br><span class="pslug">' + esc(r.slug) + '</span></td>' +
+        '<td><span class="pname">' + esc(r.name) + '</span><br><span class="slugline"><span class="pslug">' + esc(r.slug) + '</span>' + badge(r) + '</span></td>' +
         '<td class="cat">' + esc(r.category || '—') + '</td>' +
         '<td class="chains">' + chainsShort(r.chains) + '</td>' +
         '<td class="r val">' + fmtUsd(r.tvl_usd) + '</td>' +
@@ -205,12 +244,18 @@
       return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.category || '—') + '</td><td class="r num">' + fmtUsd(p.mcap_usd) + '</td><td class="r num">' + fmtMult(m) + '</td></tr>';
     }).join('');
 
+    var sortLabel = { implied: 'implied launch value', tvl: 'TVL', change: '7d change' }[state.sort] || 'implied launch value';
+    function sortTh(label, key) {
+      var active = state.sort === key;
+      return '<th class="r sortable' + (active ? ' on' : '') + '" data-sort="' + key + '" title="Sort by ' + label + '">' + label + (active ? ' <span class="arr">▾</span>' : '') + '</th>';
+    }
+
     app.innerHTML =
       '<section class="stats">' + stats + '</section>' +
       '<section class="controls">' + controls + '</section>' +
       '<div class="grid">' +
-      '<section class="card"><h2>The board <span class="hint">ranked by implied launch value — click a row for its brief</span></h2>' +
-      '<table class="board"><thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th><th class="r">TVL</th><th class="r">7d</th><th class="r">Implied value</th><th class="r">Impl / TVL</th></tr></thead><tbody>' + body + '</tbody></table>' +
+      '<section class="card"><h2>The board <span class="hint">ranked by ' + sortLabel + ' — click a row for its brief, a column head to re-sort</span></h2>' +
+      '<table class="board"><thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th>' + sortTh('TVL', 'tvl') + sortTh('7d', 'change') + sortTh('Implied value', 'implied') + '<th class="r">Impl / TVL</th></tr></thead><tbody>' + body + '</tbody></table>' +
       (rows.length > shown.length ? '<p class="more">Showing the top ' + shown.length + ' of ' + rows.length + ' matching rows — filter or search to narrow the sweep.</p>' : '') +
       '</section>' +
       detailPanel(sel) +
@@ -235,6 +280,16 @@
     document.getElementById('f-sort').addEventListener('change', function (e) { state.sort = e.target.value; rerender(true); });
     document.getElementById('f-watch').addEventListener('change', function (e) { state.watch = e.target.checked; rerender(true); });
     wireRows();
+    wireSortHeaders();
+  }
+
+  function wireSortHeaders() {
+    app.querySelectorAll('table.board th.sortable').forEach(function (th) {
+      th.addEventListener('click', function () {
+        var key = th.getAttribute('data-sort');
+        if (key && key !== state.sort) { state.sort = key; rerender(true); }
+      });
+    });
   }
 
   function wireRows() {
