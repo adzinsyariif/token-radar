@@ -59,6 +59,19 @@
       ? '<span class="badge wl">WATCHLIST</span>'
       : '<span class="badge early">EARLY</span>';
   }
+  // The launch signal is a display tier summed from the row's printed factors
+  // (momentum, maturity, breadth, peer depth) in lib/model.ts; it never reprices.
+  var SIGNAL_CLASS = { 'Strong signal': 'sig-strong', 'Building': 'sig-building', 'Early': 'sig-early', 'Thin': 'sig-thin' };
+  function signalBadge(row) {
+    var cls = SIGNAL_CLASS[row.signal_tier] || 'sig-thin';
+    return '<span class="badge sig ' + cls + '">' + escapeHtml(row.signal_tier || 'Thin') + '</span>';
+  }
+  // One line over each farm plan: its size, its ticket and its hold window, all read
+  // off the plan's own figures so the cost of acting is scannable before the prose.
+  function farmStripHtml(row) {
+    return '<p class="farmstrip">' + row.farm_steps.length + ' steps · <b>$' + row.farm_capital_usd +
+      '</b> capital · hold <b>' + row.farm_hold_days + ' days</b> · one action a week</p>';
+  }
   function factorBar(value, lo, hi, cls) {
     var pct = Math.max(3, Math.min(100, ((value - lo) / (hi - lo)) * 100));
     return '<div class="fbar"><i class="' + (cls || '') + '" style="width:' + pct.toFixed(0) + '%"></i></div>';
@@ -80,6 +93,9 @@
     html += '<div class="fk"><span>Breadth · ' + row.chains.length + ' chain' +
       (row.chains.length === 1 ? '' : 's') + '</span><b>' + multText(row.breadth_multiplier) +
       '</b></div>' + factorBar(row.breadth_multiplier, 0.9, 1.3);
+    html += '<div class="fk"><span>Launch signal · momentum + maturity + breadth + peer depth</span><b>' +
+      escapeHtml(row.signal_tier || 'Thin') + ' (' + (row.signal_score != null ? row.signal_score.toFixed(2) : '—') +
+      ')</b></div>' + factorBar(row.signal_score || 0, -0.2, 1.14, 'sig');
     html += '<p class="formula">implied = TVL × multiple × momentum × maturity × breadth</p>';
     return html;
   }
@@ -167,6 +183,22 @@
       'The spread between neighbours is the model disagreeing with size alone.</p></section>';
   }
 
+  // The peers behind a category multiple, named: the snapshot figures each multiple
+  // was taken from, so the evidence can be checked line by line, not taken on trust.
+  function peerRowsHtml(peer) {
+    if (!peer || !peer.peer_rows || peer.peer_rows.length === 0) return '';
+    var body = peer.peer_rows.map(function (p) {
+      return '<tr><td>' + escapeHtml(p.name) + '</td><td class="r num">' + usdShort(p.mcap_usd) +
+        '</td><td class="r num">' + usdShort(p.tvl_usd) + '</td><td class="r num">' + multText(p.multiple) + '</td></tr>';
+    }).join('');
+    var more = peer.peers > peer.peer_rows.length
+      ? '<p class="nb-note">Largest ' + peer.peer_rows.length + ' of ' + peer.peers + ' peers by market cap; ' +
+        'the median is taken over all ' + peer.peers + '.</p>'
+      : '';
+    return '<table class="mini peers"><thead><tr><th>Launched peer</th><th class="r">Market cap</th>' +
+      '<th class="r">TVL</th><th class="r">Mcap / TVL</th></tr></thead><tbody>' + body + '</tbody></table>' + more;
+  }
+
   // ---------- the standalone detail page ----------
   function showDetail(slug) {
     var row = findRow(slug) || RADAR.rows[0];
@@ -181,7 +213,7 @@
     app.innerHTML =
       '<p class="crumb"><a href="index.html">← Back to the board</a></p>' +
       '<section class="hero"><div>' +
-      '<h2>' + escapeHtml(row.name) + badgeHtml(row) + '</h2>' +
+      '<h2>' + escapeHtml(row.name) + badgeHtml(row) + signalBadge(row) + '</h2>' +
       '<p class="sub">#' + row.rank + ' of ' + RADAR.board_size + ' · ' + escapeHtml(row.category || 'Uncategorised') +
       ' · ' + escapeHtml(row.chains.join(', ') || 'no chains recorded') + '<br>' +
       'The snapshot records no token for ' + escapeHtml(row.name) + '; this brief prices the launch it has not had.</p></div>' +
@@ -189,9 +221,9 @@
       '<div class="s">' + usdFull(row.implied_value_usd) + ' · ' + ratio.toFixed(2) + '× its TVL</div></div></section>' +
       '<div class="detail-grid">' +
       '<section class="card"><h2>Why this price</h2><div class="body">' + figuresHtml(row) +
-      '<div class="factors">' + factorHtml(row) + '</div>' + peerLine + '</div></section>' +
+      '<div class="factors">' + factorHtml(row) + '</div>' + peerLine + peerRowsHtml(peer) + '</div></section>' +
       '<section class="card"><h2>Farm plan — positioning for a potential launch</h2><div class="body">' +
-      stepsHtml(row) + '</div></section>' +
+      farmStripHtml(row) + stepsHtml(row) + '</div></section>' +
       '</div>' +
       neighboursHtml(row);
     app.setAttribute('aria-busy', 'false');
@@ -227,13 +259,13 @@
     }
     return '<section class="card detail"><h2>Protocol brief <span class="hint">#' + row.rank + ' of ' + RADAR.board_size +
       '</span></h2><div class="body">' +
-      '<h3>' + escapeHtml(row.name) + badgeHtml(row) + '</h3>' +
+      '<h3>' + escapeHtml(row.name) + badgeHtml(row) + signalBadge(row) + '</h3>' +
       '<p class="sub">' + escapeHtml(row.category || 'Uncategorised') + ' · ' +
       escapeHtml(row.chains.join(', ') || '—') + '<br>The snapshot records no token for this protocol.</p>' +
       '<div class="impl-big"><div class="k">Implied launch value</div><div class="v">' + usdShort(row.implied_value_usd) + '</div></div>' +
       figuresHtml(row) +
       '<div class="factors">' + factorHtml(row) + '</div>' +
-      '<h2 style="border:0;padding:0 0 8px">Farm plan</h2>' + stepsHtml(row) +
+      '<h2 style="border:0;padding:0 0 8px">Farm plan</h2>' + farmStripHtml(row) + stepsHtml(row) +
       '<a class="brief-link" href="?view=detail&slug=' + encodeURIComponent(row.slug) + '">Open the full brief →</a>' +
       '</div></section>';
   }
@@ -293,7 +325,7 @@
         (sel && r.slug === sel.slug ? 'sel' : '') + (r.rank <= 3 ? ' top3' : '') + '">' +
         '<td class="rank">' + r.rank + '</td>' +
         '<td><span class="pname">' + escapeHtml(r.name) + '</span><br><span class="slugline"><span class="pslug">' +
-        escapeHtml(r.slug) + '</span>' + badgeHtml(r) + '</span></td>' +
+        escapeHtml(r.slug) + '</span>' + badgeHtml(r) + signalBadge(r) + '</span></td>' +
         '<td class="cat">' + escapeHtml(r.category || '—') + '</td>' +
         '<td class="chains">' + chainCell(r.chains) + '</td>' +
         '<td class="r val">' + usdShort(r.tvl_usd) + '</td>' +
@@ -347,12 +379,16 @@
       'multiple = median mcap/TVL of the category\'s launched peers, winsorised, shrunk to the global median</div>' +
       '<p><b>Priced from the market, not from a constant.</b> The snapshot\'s own launched protocols say what a dollar of TVL is worth in each category: ' +
       'lending peers trade near ' + multText(categoryMultipleOf('Lending')) + ' of TVL, DEX peers near ' + multText(categoryMultipleOf('Dexs')) + '. ' +
-      'Each category\'s median is winsorised to [0.005×, 10×] and shrunk toward the global median by its peer count, ' +
+      'The evidence is cleaned the same way the board is: wrapped, staked and bridged products, exchange entries and versioned pools are left out, ' +
+      'because a derivative\'s market cap prices its parent, not its category. Each category\'s median is winsorised to [0.005×, 10×] and shrunk toward the global median by its peer count, ' +
       'so a category priced by one protocol leans on the whole market; a category with no launched peers prices at the global median ' +
-      multText(RADAR.global_multiple) + '.</p>' +
+      multText(RADAR.global_multiple) + '. Every detail page names the peers behind its multiple.</p>' +
       '<p><b>Then three adjustments, all printed per row.</b> Momentum damps the last 7 days of TVL flow (clamped to −50%…+100%, weight 0.4). ' +
       'Maturity pays for survival: a protocol tracked for three years prices at 1.00×, a brand-new one at 0.65×. ' +
       'Breadth adds 3% per extra chain, up to eight, for distribution a launch can reach.</p>' +
+      '<p><b>The launch signal is a reading, not a repricing.</b> Each row\'s tier — Strong signal, Building, Early or Thin — sums its own printed factors ' +
+      '(momentum above 1, maturity above its floor, breadth above 1, and the depth of peers behind its multiple), so a reader can see at a glance ' +
+      'which rows the model itself argues for farming first. Ranking stays by implied value; the tier never feeds back into the price.</p>' +
       '<p><b>Coverage is the watchlist plus the early radar.</b> All ' + RADAR.watchlist_size + ' watchlist protocols are ranked, ' +
       'and below the ' + usdShort(RADAR.floor_usd) + ' floor the board adds ' + RADAR.early_size + ' more that pass the same product test the watchlist uses — ' +
       'no wrapped, staked or bridged products of another protocol, no exchanges, no versioned pools.</p>' +

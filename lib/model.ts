@@ -12,7 +12,8 @@
 //
 // Prices come from the snapshot's own market, never from a house constant:
 //
-//   peer set     token-bearing protocols with a real market cap (>= $1M) and TVL above zero
+//   peer set     token-bearing protocols with a real market cap (>= $1M) and TVL above zero,
+//                products of another protocol excluded: a derivative prices its parent
 //   multiple(c)  the median mcap/TVL of category c's peers, winsorised into [0.005, 10],
 //                shrunk toward the global median with a pseudo-count of 3, then clamped
 //                into [0.02, 2.5]; a category with no peers falls back to the global median
@@ -86,10 +87,18 @@ export const MODEL: ModelConstants = {
 };
 
 /** Version label for the model: the dashboard names it and every board carries it. */
-export const MODEL_VERSION = 'scope-2';
+export const MODEL_VERSION = 'scope-3';
 
 /** How many already-trading protocols the dashboard's peer strip shows, by market cap. */
 export const LIVE_ROWS = 24;
+
+/** One launched peer behind a category's multiple: the snapshot figures it priced from. */
+export interface PeerRow {
+  name: string;
+  mcap_usd: number;
+  tvl_usd: number;
+  multiple: number; // this peer's own mcap/TVL, winsorised like every other
+}
 
 /** One category's peer evidence: the launched peers behind it and the multiple in force. */
 export interface PeerStat {
@@ -97,6 +106,7 @@ export interface PeerStat {
   peers: number;
   raw_median: number | null; // the category's own median before shrinkage
   multiple: number; // after shrinkage and clamping: the number rows are priced with
+  peer_rows: PeerRow[]; // the category's largest peers by market cap, the evidence itself
 }
 
 /** The full factor breakdown a single board row was priced from. */
@@ -150,7 +160,32 @@ export interface RadarRow {
   momentum_multiplier: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
+  signal_tier: SignalTier;
+  signal_score: number;
+  farm_capital_usd: number;
+  farm_hold_days: number;
   farm_steps: string[];
+}
+
+/**
+ * How strongly a row's own printed factors argue for farming it now. Display only:
+ * ranking stays by implied value, and the tier never feeds back into the price.
+ */
+export type SignalTier = 'Strong signal' | 'Building' | 'Early' | 'Thin';
+
+/**
+ * The launch signal, summed from the row's printed factors so a reader can recompute
+ * it by hand: momentum above 1, maturity above its 0.65 floor, breadth above 1, and
+ * up to 0.15 for the depth of launched peers behind the category multiple.
+ */
+export function launchSignal(row: RowModel): { tier: SignalTier; score: number } {
+  const score =
+    (row.momentum_multiplier - 1) +
+    (row.maturity_multiplier - 0.65) +
+    (row.breadth_multiplier - 1) +
+    (Math.min(row.peer_count, 10) / 10) * 0.15;
+  const tier: SignalTier = score >= 0.55 ? 'Strong signal' : score >= 0.35 ? 'Building' : score >= 0.15 ? 'Early' : 'Thin';
+  return { tier, score: roundTo4(score) };
 }
 
 /** A protocol that already trades: the board shows the market's value, not a model's. */
@@ -234,17 +269,26 @@ const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
 const EXCHANGE_PREFIX = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/;
 
 /**
+ * Whether a protocol is a product of something else rather than a launch of its own:
+ * a wrapped, staked or bridged derivative, an exchange's house entry, or a versioned
+ * pool of another protocol. The watchlist's product test, stated once so the board,
+ * the peer evidence and the live strip all exclude the same names.
+ */
+export function isProduct(p: SnapshotProtocol): boolean {
+  if (p.category !== null && PRODUCT_CATEGORIES.has(p.category)) return true;
+  if (VERSIONED_NAME.test(p.name)) return true;
+  if (WRAPPED_WORD.test(p.name)) return true;
+  if (EXCHANGE_PREFIX.test(p.name)) return true;
+  return false;
+}
+
+/**
  * Whether a protocol is a credible launch candidate in its own right: it records no token,
  * and it is not a wrapped, staked or bridged product of another protocol, not an exchange
  * entry and not a versioned pool. This is the watchlist's own product test, at any size.
  */
 export function isCredible(p: SnapshotProtocol): boolean {
-  if (!isPreToken(p)) return false;
-  if (p.category !== null && PRODUCT_CATEGORIES.has(p.category)) return false;
-  if (VERSIONED_NAME.test(p.name)) return false;
-  if (WRAPPED_WORD.test(p.name)) return false;
-  if (EXCHANGE_PREFIX.test(p.name)) return false;
-  return true;
+  return isPreToken(p) && !isProduct(p);
 }
 
 /** The median of a non-empty list of numbers, taken over a sorted copy. */
@@ -262,32 +306,51 @@ function pushTo(map: Map<string, number[]>, key: string, value: number): void {
   else existing.push(value);
 }
 
+/** How many of a category's peers the dashboard names individually, largest first. */
+const PEER_ROWS_SHOWN = 6;
+
 /**
  * The peer evidence behind every price. A peer is a token-bearing protocol whose market
- * cap clears the model's floor and whose TVL is above zero; its mcap/TVL is winsorised so
- * a single broken print cannot price a whole category. Each category's median is then
- * shrunk toward the global median by a pseudo-count, and clamped into the model's range.
+ * cap clears the model's floor and whose TVL is above zero — and which is a launch of
+ * its own, not a wrapped, staked or bridged product, an exchange entry or a versioned
+ * pool: a derivative's market cap prices its parent, not its category, so products are
+ * excluded from the evidence exactly as they are from the board. Its mcap/TVL is
+ * winsorised so a single broken print cannot price a whole category. Each category's
+ * median is then shrunk toward the global median by a pseudo-count, and clamped into
+ * the model's range. The largest peers are kept by name, so the dashboard can show
+ * the figures behind each multiple instead of only their count.
  */
 export function peerStats(snapshot: Snapshot, model: ModelConstants = MODEL): { global: number; peers: number; byCategory: Map<string, PeerStat> } {
   const perCategory = new Map<string, number[]>();
+  const rowsByCategory = new Map<string, PeerRow[]>();
   const every: number[] = [];
   for (const p of snapshot.protocols) {
     if (isPreToken(p) || p.mcap_usd === null) continue;
     if (p.mcap_usd < model.peer_min_mcap_usd || p.tvl_usd <= 0) continue;
+    if (isProduct(p)) continue;
     const multiple = bound(p.mcap_usd / p.tvl_usd, model.winsor_lo, model.winsor_hi);
     every.push(multiple);
-    pushTo(perCategory, p.category ?? 'Uncategorised', multiple);
+    const category = p.category ?? 'Uncategorised';
+    pushTo(perCategory, category, multiple);
+    const rows = rowsByCategory.get(category);
+    const row: PeerRow = { name: p.name, mcap_usd: p.mcap_usd, tvl_usd: p.tvl_usd, multiple: roundTo4(multiple) };
+    if (rows === undefined) rowsByCategory.set(category, [row]);
+    else rows.push(row);
   }
   const globalRaw = every.length > 0 ? medianOf(every) : 0.25;
   const byCategory = new Map<string, PeerStat>();
   for (const [category, list] of perCategory) {
     const raw = medianOf(list);
     const shrunk = (list.length * raw + model.shrink_pseudo_count * globalRaw) / (list.length + model.shrink_pseudo_count);
+    const peerRows = (rowsByCategory.get(category) ?? [])
+      .sort((a, b) => b.mcap_usd - a.mcap_usd || (a.name < b.name ? -1 : 1))
+      .slice(0, PEER_ROWS_SHOWN);
     byCategory.set(category, {
       category,
       peers: list.length,
       raw_median: roundTo4(raw),
       multiple: roundTo4(bound(shrunk, model.multiple_lo, model.multiple_hi)),
+      peer_rows: peerRows,
     });
   }
   return { global: roundTo4(globalRaw), peers: every.length, byCategory };
@@ -371,9 +434,9 @@ const CAPITAL_BANDS: [number, number][] = [
   [50000000, 100],
 ];
 
-function capitalFor(p: SnapshotProtocol): number {
+function capitalFor(tvlUsd: number): number {
   for (const [floor, capital] of CAPITAL_BANDS) {
-    if (p.tvl_usd >= floor) return capital;
+    if (tvlUsd >= floor) return capital;
   }
   return 50;
 }
@@ -491,7 +554,7 @@ const CORE_ACTIONS: Record<FarmGroup, (ctx: FarmContext) => [string, string]> = 
  * The steps position for a potential launch; they promise nothing, and step five says so.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
-  const capital = capitalFor(p);
+  const capital = capitalFor(p.tvl_usd);
   const hold = holdDaysFor(age);
   const ctx: FarmContext = {
     name: p.name,
@@ -596,7 +659,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
 /** The already-trading protocols, by market cap, for the dashboard's peer strip. */
 export function liveRows(snapshot: Snapshot): LiveRow[] {
-  const trading = snapshot.protocols.filter((p) => !isPreToken(p) && p.category !== 'CEX');
+  // The strip shows launches of their own, so it applies the same product test as the
+  // peer evidence: no wrapped or staked derivatives, no exchange entries, no versions.
+  const trading = snapshot.protocols.filter((p) => !isPreToken(p) && !isProduct(p));
   trading.sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd);
   return trading.slice(0, LIVE_ROWS).map((p) => ({
     slug: p.slug,
@@ -611,6 +676,7 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 
 /** A board row reshaped for data.js: the row, its factors and its farm plan. */
 export function radarRow(row: BoardRow): RadarRow {
+  const signal = launchSignal(row.model);
   return {
     rank: row.rank,
     slug: row.slug,
@@ -628,6 +694,10 @@ export function radarRow(row: BoardRow): RadarRow {
     momentum_multiplier: row.model.momentum_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     breadth_multiplier: row.model.breadth_multiplier,
+    signal_tier: signal.tier,
+    signal_score: signal.score,
+    farm_capital_usd: capitalFor(row.tvl_usd),
+    farm_hold_days: holdDaysFor(row.age_days),
     farm_steps: row.farm_steps,
   };
 }
