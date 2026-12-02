@@ -23,25 +23,33 @@ from the snapshot's own `as_of` date, never from the wall clock.
 - The snapshot's live-token protocols are set aside and shown in the dashboard as the peer set —
   the market's own values, never mixed into the ranking.
 
-## The model (scope-2)
+## The model (scope-3)
 
 A launch is priced from the snapshot's own market, not from a house constant:
 
 ```
-implied = TVL × category multiple × momentum × maturity × breadth
+implied = TVL × multiple × momentum × maturity × breadth
 ```
 
-- **Category multiple** — for each category, the median market-cap/TVL of its *launched peers* in
-  the snapshot (token-bearing, market cap ≥ $1M; 110 peers). Each peer multiple is winsorised to
-  [0.005×, 10×]; each category median is then **shrunk toward the global median (0.32×)** with a
-  pseudo-count of 3 and clamped to [0.02×, 2.5×], so a category priced by a single protocol leans
-  on the whole market instead of on one print. A category with no launched peers prices at the
-  global median. Every row prints its multiple and its peer count, so thin evidence is visible.
+- **Multiple** — for each category, the median market-cap/TVL of its *launched peers* in the
+  snapshot (token-bearing, market cap ≥ $1M). Each peer multiple is winsorised to [0.005×, 10×];
+  each category median is then **shrunk toward the global median** with a pseudo-count of 3 and
+  clamped to [0.02×, 2.5×], so a category priced by a single protocol leans on the whole market
+  instead of on one print. A category with no launched peers prices at the global median.
+- **Size matching** — market cap per TVL dollar falls as protocols grow, so when at least five of
+  a category's peers sit within a 10× TVL band of the protocol being priced, their median (shrunk
+  toward the category multiple) prices it instead. Every row states its basis — size-matched,
+  category or global — and its peer count, so thin evidence is visible.
+- **Peer range** — every price carries the same product at the peer set's 25th and 75th percentile
+  multiples (shrunk the same way), so a reader sees the spread of the evidence, not just its centre.
 - **Momentum** — `1 + (clamp(change_7d, −50, 100) / 100) × 0.4`: a week of TVL flow, damped.
 - **Maturity** — `0.65 + 0.35 × min(age_days, 1095) / 1095`, age from `listed_at` to the
   snapshot's `as_of`; an unknown age prices as 365 days. Survival is worth something; a
   three-year-old protocol prices at 1.00×, a new one at 0.65×.
 - **Breadth** — `1 + 0.03 × min(chains − 1, 8)`: distribution a launch can reach.
+- **Launch signal** — beside the price, a 0–100 score for how much of what a launch rewards is
+  already in place: pre-token run (35), size on a log scale (30), momentum (20), chain breadth
+  (15). It never moves the price; it says where farming effort is likeliest to be noticed.
 
 No protocol name is special-cased anywhere: one function prices every row, and the program
 refuses to write a board the gate would reject (coverage, ranks, ordering, value and farm-step
